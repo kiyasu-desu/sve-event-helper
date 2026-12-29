@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from scheduler_health import Progress
 from sveapi import (TIMEOUT, SveClient, SveError, Account, is_signable_item,
                     is_makeup_status, is_makeup_opportunity,
-                    is_already_in_status)
+                    is_already_in_status, makeup_rejection_reason)
 
 SESSION_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -381,9 +381,10 @@ class Scheduler:
 
         if not is_signable_item(it):
             # 可提交的两类：常规「可报名」；以及**补录**机会
-            # （签到→开赛之间、仍有余位，官方 App 显示为「可补录」）。
+            # （签到中-未报名、未满员、非抽选赛且赛事未开赛/结束）。
             # 见 sveapi.is_signable_item() 的说明。
-            res.reason = "自身状态为 %r，并非可提交报名/补录的状态，不提交" % own
+            why = makeup_rejection_reason(it)
+            res.reason = ("%s，不提交" % why) if why else ("自身状态为 %r，并非可提交报名/补录的状态，不提交" % own)
             return res
 
         with self._action_cond:

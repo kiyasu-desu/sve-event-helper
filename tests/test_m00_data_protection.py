@@ -1968,9 +1968,9 @@ class SchedulerConfirmationTests(unittest.TestCase):
         return sched, client, events
 
     def test_shared_success_predicate_excludes_every_makeup_variant(self):
-        for status in ("已报名", "签到中"):
+        for status in ("已报名", "签到中", "签到中-已中签"):
             self.assertTrue(srv.is_already_in_status(status))
-        for status in ("签到中-未报名", "可补录", "签到中-可补录", "签到中-补录中", "已预约", "可报名", "已结束", "", None):
+        for status in ("签到中-未报名", "签到中-未中签", "可补录", "签到中-可补录", "签到中-补录中", "已预约", "可报名", "已结束", "", None):
             with self.subTest(status=status):
                 self.assertFalse(srv.is_already_in_status(status))
 
@@ -2089,13 +2089,209 @@ class SchedulerConfirmationTests(unittest.TestCase):
 
     def test_makeup_time_and_capacity_boundaries_remain_closed(self):
         from datetime import datetime
-        from sveapi import is_makeup_opportunity
+        from sveapi import is_makeup_opportunity, makeup_rejection_reason
         now = datetime(2026, 1, 1, 12)
-        item = dict(self.item("签到中-未报名"), checkin_time=now.timestamp(), end_time=now.timestamp() + 60)
-        self.assertTrue(is_makeup_opportunity(item, now))
-        for changes in ({"checkin_time": now.timestamp() + 1}, {"end_time": now.timestamp()},
-                        {"player_num": 8}, {"zh_user_status": "已结束"}):
-            self.assertFalse(is_makeup_opportunity(dict(item, **changes), now))
+        base = dict(self.item("签到中-未报名"), checkin_time=now.timestamp() - 3600,
+                    start_time=now.timestamp() - 1800, end_time=now.timestamp() - 60,
+                    tournament_state="pending", rule_config={"id": 2})
+        # Time bounds must NOT block makeup when server still reports 签到中-未报名 with capacity.
+        for time_override in (
+            {},
+            {"end_time": now.timestamp() + 60},
+            {"checkin_time": now.timestamp() + 600},
+            {"checkin_time": None, "start_time": None, "end_time": None},
+        ):
+            with self.subTest(time_override=time_override):
+                candidate = dict(base, **time_override)
+                self.assertTrue(is_makeup_opportunity(candidate, now))
+                self.assertIsNone(makeup_rejection_reason(candidate))
+
+        # Non-time boundaries MUST block makeup and produce clear reasons.
+        for changes, expected_hint in (
+            ({"player_num": 8}, "8/8"),
+            ({"player_num": 9}, "9/8"),
+            ({"player_num": None}, "名额"),
+            ({"max_player_number": None}, "名额"),
+            ({"player_num": True}, "名额"),
+            ({"max_player_number": True}, "名额"),
+            ({"rule_config": {"id": 3}}, "抽选"),
+            ({"tournament_state": "inprocess"}, "inprocess"),
+            ({"tournament_state": "done"}, "done"),
+            ({"tournament_state": "cancel"}, "cancel"),
+        ):
+            with self.subTest(changes=changes):
+                candidate = dict(base, **changes)
+                self.assertFalse(is_makeup_opportunity(candidate, now))
+                reason = makeup_rejection_reason(candidate)
+                self.assertIsNotNone(reason)
+                self.assertIn(expected_hint, reason)
+
+        # Non-makeup / terminal statuses return False and no makeup rejection reason.
+        for status in ("已结束", "已报名", "签到中", "签到中-未中签", "可报名"):
+            with self.subTest(status=status):
+                candidate = dict(base, zh_user_status=status)
+                self.assertFalse(is_makeup_opportunity(candidate, now))
+                self.assertIsNone(makeup_rejection_reason(candidate))
+
+    def test_enrich_active_prioritizes_checkin_past_cap_and_marks_makeup(self):
+        items = [
+            {"tournament_id": "future-%d" % i, "group": "bookable", "status": "可预约", "player_num": None}
+            for i in range(26)
+        ]
+        items.append({"tournament_id": "checkin-open", "group": "checkin", "status": "签到中-未报名", "player_num": None})
+        items.append({"tournament_id": "checkin-full", "group": "checkin", "status": "签到中-未报名", "player_num": None})
+        detail_calls = []
+
+        def detail(tid):
+            detail_calls.append(tid)
+            if tid == "checkin-open":
+                return {"zh_user_status": "签到中-未报名", "player_num": 3, "max_player_number": 24,
+                        "checkin_time": 1000, "start_time": 2000, "end_time": 3000,
+                        "tournament_state": "pending", "rule_config": {"id": 2}}
+            if tid == "checkin-full":
+                return {"zh_user_status": "签到中-未报名", "player_num": 24, "max_player_number": 24,
+                        "checkin_time": 1000, "start_time": 2000, "end_time": 3000,
+                        "tournament_state": "pending", "rule_config": {"id": 2}}
+            return {"zh_user_status": "可预约", "player_num": 0, "max_player_number": 16}
+
+        closed_win = Mock()
+        closed_win.is_open.return_value = False
+        closed_win.kind = "daily"
+        closed_win.describe.return_value = "每日 00:00~00:01"
+        closed_win.opens_at.return_value = None
+
+        client = Mock()
+        client.detail.side_effect = detail
+        with patch.object(srv, "window_from_detail", return_value=closed_win):
+            srv.enrich_active(client, items, cap=24)
+
+        self.assertEqual(["checkin-open", "checkin-full"], detail_calls[:2])
+        self.assertEqual(24, len(detail_calls))
+        open_row = next(x for x in items if x["tournament_id"] == "checkin-open")
+        full_row = next(x for x in items if x["tournament_id"] == "checkin-full")
+        self.assertEqual("open", open_row["group"])
+        self.assertTrue(open_row["is_open"])
+        self.assertTrue(open_row["makeup"])
+        self.assertEqual("签到中-未报名", open_row["status"])
+        self.assertEqual("checkin", full_row["group"])
+        self.assertFalse(full_row["is_open"])
+        self.assertFalse(full_row["makeup"])
+
+    def test_detail_api_exposes_makeup_state_for_past_end_time_checkin(self):
+        def detail(client, tid):
+            return {"name": "test-makeup", "zh_user_status": "签到中-未报名",
+                    "player_num": 3, "max_player_number": 24,
+                    "checkin_time": 1000, "start_time": 2000, "end_time": 3000,
+                    "tournament_state": "pending", "rule_config": {"id": 2}}
+        with patch.object(srv.SveClient, "detail", autospec=True, side_effect=detail):
+            resp = self.client.get("/api/detail?account_id=10001&tournament_id=test-makeup")
+        payload = resp.get_json()
+        self.assertTrue(payload["ok"])
+        item = payload["item"]
+        self.assertEqual("open", item["group"])
+        self.assertTrue(item["is_open"])
+        self.assertTrue(item["makeup"])
+
+    def test_enroll_and_batch_enroll_past_end_time_makeup_and_rejection_reasons(self):
+        # AccountProtectionTests.setUp pre-populates synthetic accounts 10001..10014.
+        closed_win = Mock()
+        closed_win.is_open.return_value = False
+        closed_win.kind = "daily"
+        closed_win.describe.return_value = "每日 00:00~00:01"
+        closed_win.opens_at.return_value = None
+
+        # Single /api/enroll: eligible past-end_time makeup succeeds, full and lottery fail with clear reasons.
+        enroll_calls = []
+        def single_detail(client, tid):
+            enroll_calls.append(tid)
+            if tid == "test-ok":
+                return {"name": "test-ok", "zh_user_status": "签到中-未报名" if len(enroll_calls) == 1 else "签到中",
+                        "player_num": 3, "max_player_number": 24,
+                        "checkin_time": 1000, "start_time": 2000, "end_time": 3000,
+                        "tournament_state": "pending", "rule_config": {"id": 2}}
+            if tid == "test-full":
+                return {"name": "test-full", "zh_user_status": "签到中-未报名",
+                        "player_num": 24, "max_player_number": 24, "tournament_state": "pending"}
+            return {"name": "test-lottery", "zh_user_status": "签到中-未报名",
+                    "player_num": 1, "max_player_number": 24, "rule_config": {"id": 3}}
+
+        with patch.object(srv.SveClient, "detail", autospec=True, side_effect=single_detail), \
+                patch.object(srv.SveClient, "signup") as signup, \
+                patch.object(srv, "add_record") as record, \
+                patch.object(srv, "window_from_detail", return_value=closed_win):
+            ok_res = self.post("/api/enroll", {"account_id": "10001", "tournament_id": "test-ok"})
+            self.assertTrue(ok_res["ok"], ok_res)
+            self.assertEqual("签到中", ok_res["status"])
+            signup.assert_called_once()
+            record.assert_called_once()
+            full_res = self.post("/api/enroll", {"account_id": "10001", "tournament_id": "test-full"})
+            self.assertFalse(full_res["ok"])
+            self.assertIn("24/24", full_res["error"])
+            lottery_res = self.post("/api/enroll", {"account_id": "10001", "tournament_id": "test-lottery"})
+            self.assertFalse(lottery_res["ok"])
+            self.assertIn("抽选", lottery_res["error"])
+
+        # Multi-account /api/batch_enroll: 10001 already in (skip), 10002 ok on first check,
+        # 10003 ok on 1-retry delayed transition, 10004 fails because capacity became full.
+        batch_state = {"player_num": 2, "max": 4, "enrolled": {"10001"}, "delayed_checks": 0}
+        def batch_detail(client, tid):
+            aid = client.account.account_id
+            if aid == "10003" and aid in batch_state["enrolled"]:
+                batch_state["delayed_checks"] += 1
+                st = "签到中-未报名" if batch_state["delayed_checks"] == 1 else "签到中"
+            else:
+                st = "签到中" if aid in batch_state["enrolled"] else "签到中-未报名"
+            return {"name": "test-batch-makeup", "zh_user_status": st,
+                    "player_num": batch_state["player_num"], "max_player_number": batch_state["max"],
+                    "checkin_time": 1000, "start_time": 2000, "end_time": 3000,
+                    "tournament_state": "pending", "rule_config": {"id": 2}}
+
+        def batch_signup(client, tid):
+            batch_state["enrolled"].add(client.account.account_id)
+            batch_state["player_num"] += 1
+
+        before_sleeps = len(self.sleeps)
+        with patch.object(srv.SveClient, "detail", autospec=True, side_effect=batch_detail), \
+                patch.object(srv.SveClient, "signup", autospec=True, side_effect=batch_signup), \
+                patch.object(srv, "add_record") as record, \
+                patch.object(srv, "window_from_detail", return_value=closed_win):
+            batch_res = self.post("/api/batch_enroll", {
+                "account_ids": ["10001", "10002", "10003", "10004"],
+                "tournaments": ["test-batch-makeup"],
+            })
+
+        self.assertTrue(batch_res["ok"])
+        by_id = {row["account_id"]: row for row in batch_res["results"]}
+        self.assertEqual("skip", by_id["10001"]["result"])
+        self.assertEqual("ok", by_id["10002"]["result"])
+        self.assertEqual("ok", by_id["10003"]["result"])
+        self.assertEqual("fail", by_id["10004"]["result"])
+        self.assertIn("4/4", by_id["10004"]["reason"])
+        self.assertEqual(2, record.call_count)
+        self.assertEqual([0.5], self.sleeps[before_sleeps:])
+
+    def test_scheduler_run_completes_past_end_time_makeup_outside_daily_window(self):
+        from datetime import datetime, timedelta
+        past_item = {
+            "name": "test-makeup-sched", "zh_user_status": "签到中-未报名",
+            "player_num": 3, "max_player_number": 24,
+            "checkin_time": 1000, "start_time": 2000, "end_time": 3000,
+            "tournament_state": "pending", "rule_config": {"id": 2},
+        }
+        after_item = dict(past_item, zh_user_status="签到中", player_num=4)
+        client = Mock()
+        client.detail.side_effect = [past_item, past_item, after_item, after_item]
+        events = []
+        sched = self.Scheduler(client, "event", second_confirm_delay=60, confirm_window=3,
+                               confirm_retry=1, on_event=lambda kind, data: events.append((kind, data)))
+        win = Mock()
+        win.is_open.return_value = False
+        win.opens_at.return_value = datetime.now() + timedelta(hours=1)
+        with patch("scheduler.window_from_detail", return_value=win):
+            sched.run()
+        client.signup.assert_called_once_with("event")
+        self.assertTrue(sched.completed)
+        self.assertEqual(1, sum(kind == "completed" for kind, _ in events))
 
     def test_regular_closed_window_stays_closed_but_makeup_can_proceed(self):
         from datetime import datetime, timedelta

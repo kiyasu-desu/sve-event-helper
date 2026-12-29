@@ -1026,21 +1026,21 @@ test('PWA activation retires old shells and online navigation caches the shipped
   const c=vm.createContext({URL,
     self:{location:{origin:'https://sve.example.com'},registration:{scope:'https://sve.example.com/'},
       addEventListener(name,fn){handlers[name]=fn;},clients:{async claim(){}}},
-    caches:{async keys(){return ['sve-v25-new-repository-shell','sve-v26-m21-repository-link-shell','sve-v27-m22-batch-cancel-shell','sve-v28-public-repo-shell','sve-v29-multi-user-isolation-shell','sve-v30-logout-and-ui-polish-shell'];},
+    caches:{async keys(){return ['sve-v25-new-repository-shell','sve-v26-m21-repository-link-shell','sve-v27-m22-batch-cancel-shell','sve-v28-public-repo-shell','sve-v29-multi-user-isolation-shell','sve-v30-logout-and-ui-polish-shell','sve-v31-makeup-checkin-enroll-shell'];},
       async delete(key){deleted.push(key);},async open(key){return {async put(req,response){stored.push({key,response});}};},
       async match(){throw Error('online navigation must use the fresh page');}},
     fetch:async()=>fresh});
   vm.runInContext(fs.readFileSync('app/client/ui/sw.js','utf8'),c);
-  assert.equal(vm.runInContext('VERSION',c),'sve-v30-logout-and-ui-polish');
+  assert.equal(vm.runInContext('VERSION',c),'sve-v31-makeup-checkin-enroll');
   let pending;
   handlers.activate({waitUntil(value){pending=value;}});
   await pending;
-  assert.deepEqual(deleted,['sve-v25-new-repository-shell','sve-v26-m21-repository-link-shell','sve-v27-m22-batch-cancel-shell','sve-v28-public-repo-shell','sve-v29-multi-user-isolation-shell']);
+  assert.deepEqual(deleted,['sve-v25-new-repository-shell','sve-v26-m21-repository-link-shell','sve-v27-m22-batch-cancel-shell','sve-v28-public-repo-shell','sve-v29-multi-user-isolation-shell','sve-v30-logout-and-ui-polish-shell']);
   handlers.fetch({request:{method:'GET',mode:'navigate',url:'https://sve.example.com/settings'},
     respondWith(value){pending=value;}});
   assert.equal((await pending).body,html);
   assert.equal(stored.length,1);
-  assert.equal(stored[0].key,'sve-v30-logout-and-ui-polish-shell');
+  assert.equal(stored[0].key,'sve-v31-makeup-checkin-enroll-shell');
   assert.match(stored[0].response.body,/<meta name="sve-repository" content="https:\/\/github.com\/kiyasu-desu\/sve-event-helper">/);
 });
 
@@ -2234,5 +2234,34 @@ test('web browser keeps btnLogin visible when can_login is false and preserves A
   h.run('loadTournaments=async()=>{}; loadMyTournaments=async()=>{};');
   await h.run('refresh()');
   assert.equal(h.elements.get('loginBox').innerHTML,'');
+});
+
+test('makeup checkin events render 立即补录 and invoke /api/enroll instead of /api/subscribe',async()=>{
+  const h=harness();
+  const posts=[];
+  h.context.fetch=async(url,opts)=>{
+    if(opts?.method==='POST') posts.push(new URL(url,'https://example.com').pathname);
+    if(url.startsWith('/api/state')) return {json:async()=>state()};
+    if(url.startsWith('/api/tournaments')) return {json:async()=>({ok:true,account_id:'10001',items:[]})};
+    return {json:async()=>({ok:true,status:'签到中',message:'报名成功'})};
+  };
+  h.run(`ACCOUNT_ID="10001"; ACCOUNT_ROWS=new Map([["10001",{account_id:"10001",version:1}]]);
+    TOURS=[
+      {tournament_id:"mk-open",name:"test-makeup-open",group:"open",is_open:true,makeup:true,
+       status:"签到中-未报名",player_num:3,max_player_number:24,checkin_time:"2026-12-28 18:30"},
+      {tournament_id:"mk-full",name:"test-makeup-full",group:"checkin",is_open:false,makeup:false,
+       status:"签到中-未报名",player_num:24,max_player_number:24,checkin_time:"2026-12-28 18:30"},
+    ];
+    renderSections();`);
+  const html=h.elements.get('tourList').innerHTML;
+  assert.match(html,/签到中可补录/);
+  assert.match(html,/onclick="enroll\('mk-open'\)">立即补录</);
+  assert.match(html,/onclick="subscribe\('mk-full'\)">订阅</);
+  await h.run('enroll("mk-open")');
+  assert.deepEqual(posts,['/api/enroll']);
+  assert.equal(h.run('groupOf("签到中-未中签")'),'checkin');
+  assert.equal(h.run('groupOf("签到中-未报名")'),'checkin');
+  assert.equal(h.run('groupOf("签到中")'),'mine');
+  assert.equal(h.run('groupOf("签到中-已中签")'),'mine');
 });
 

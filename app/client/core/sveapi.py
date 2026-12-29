@@ -420,14 +420,10 @@ def is_already_in_status(status: str) -> bool:
       * 「已报名」——常规的已报名状态。
       * 「签到中」——**已报名**的账号进入签到阶段后的取值。
 
-    ⚠️ 最后一条是**实测结论，不是推测**（2026-10-16，赛事 34043「校园积分赛——
-    华南理工大学」，9 个账号在**同一时刻**的 detail 与参与记录对照）：
-
-        显示「签到中」       的 5 个账号 → 参与记录里**全部在册**
-        显示「签到中-未报名」 的 4 个账号 → 参与记录里**全部不在册**
-
-    所以「签到中」与「签到中-未报名」是**同一赛事对不同账号**的取值差异：
-    前者"已报上名、正在签到"，后者才是"进了签到阶段但没报上"（即可补录的那种）。
+    注意排除：
+      * 「签到中-未报名」——未报上名（满足余位与规则时可补录）。
+      * 「签到中-未中签」——抽选赛未中签（不在册）。
+      * 含「补录」字样的状态——可提交补录。
 
     这与 is_signable_status() 是**互斥的语义**：本函数为 True 的状态绝不能提交，
     否则会拿已经报上名的账号去重复报名。
@@ -435,7 +431,11 @@ def is_already_in_status(status: str) -> bool:
     s = status or ""
     if s == "已报名":
         return True
-    return s.startswith("签到") and "未报名" not in s and not is_makeup_status(s)
+    return s.startswith("签到") and "未报名" not in s and "未中签" not in s and not is_makeup_status(s)
+
+
+def _is_valid_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
 
 
 def _ts_sec(v):
@@ -447,41 +447,34 @@ def _ts_sec(v):
     return None
 
 
+_CLOSED_TOURNAMENT_STATES = ("inprocess", "done", "cancel")
+
+
 def is_makeup_opportunity(item: dict, now: datetime | None = None) -> bool:
     """赛事是否处于「**可补录**」的机会窗口。
 
-    ## 依据（实测，2026-10-16）
+    ## 依据（官方 App 行为核对）
 
-    在「签到 → 开赛」之间，服务端返回的 `zh_user_status` 是
-    **「签到中-未报名」**，而官方 App 把这个状态**显示为「可补录」**，
-    并且此时**仍然可以报名**。
+    在签到阶段，服务端返回的 `zh_user_status` 为 **「签到中-未报名」**，
+    官方 App 将该状态直接显示为「补录申请」并映射为 `action: "signup"`：
 
-      实测采样：9 个账号 × 8 个地区，列表 + 详情 + 参与记录共约 1.4 万次，
-      「补录」二字在 API 返回值里**一次都没出现过**；该窗口内的实际取值
-      就是「签到中-未报名」（例：赛事 34182，checkin_time 与 start_time
-      相隔 1 小时）。所以「可补录」是**界面叫法**，不是 API 状态。
+      * 官方客户端**不**用 `checkin_time` / `start_time` / `end_time` 拦截补录；
+        只要主办方尚未开赛/结赛、服务端仍维持 `签到中-未报名`，即使当前时刻
+        已超过 `end_time`（或早于 `checkin_time`、缺少时间字段）仍允许补录。
+      * 仅当 `rule_config.id == 3`（大型抽选赛，走现场补录）时隐藏补录按钮。
+      * 若 `tournament_state` 已进入 `inprocess` / `done` / `cancel`，则不再允许补录。
 
-    ## 判定 = 状态 + 余位 + 时间，三者缺一不可
+    ## 判定条件
 
-      1. 状态属于「签到阶段且**未报名**」；
-      2. 仍**有余位**（player_num < max_player_number）；
-      3. 时刻落在 **[checkin_time, end_time)** 之内。
+      1. 状态属于「签到阶段且**未报名**」（显式含「补录」字样时直接放行）；
+      2. `tournament_state` 不是 `inprocess` / `done` / `cancel`；
+      3. `rule_config.id != 3`；
+      4. 仍有有效余位（非布尔整型 `player_num < max_player_number`）。
 
-    **为什么必须要求「未报名」**：「签到中」这个少了后缀的取值表示
-    **该账号已报名**（实测 34043：5 个「签到中」账号全部在参与记录里）。
-    所以这里用 is_already_in_status() 明确排除，而不是按 `startswith("签到")`
-    泛匹配——否则会拿已经报上名的账号去重复提交。
-
-    **上界为什么是 end_time 而不是 start_time**（2026-10-16 修正）：
-    签到阶段会**跨过开赛时刻继续存在**——实测 34043 在开赛（19:00）之后
-    **38 分钟**仍返回「签到中-未报名」、仍有余位，官方 App 此时仍提供补录。
-    用 `start_time` 作上界会在开赛瞬间失效，导致真实场景报不上（用户实测的失败）。
-    `end_time` 是服务端给的真实赛程结束字段（40 场样本里只有 2 场恰好是 23:59，
-    其余是 20:00 / 22:35 / 23:16 / 次日 10:00 这类真实值），赛事结束后
-    状态会变成「已结束」，两者互为保险。
-
-    `item` 可以是列表项或详情项；详情项字段最全（player_num 与时间字段需 detail 才有）。
+    `now` 参数保留仅为兼容既有调用签名；不再做客户端时间上下界裁剪。
+    `item` 可以是列表项或详情项；详情项字段最全（列表项通常缺 `player_num`）。
     """
+    _ = now
     s = item.get("zh_user_status") or item.get("status") or ""
     if any(h in s for h in SIGNABLE_HINTS):
         return True                      # 明确含「补录」字样，直接放行
@@ -489,29 +482,43 @@ def is_makeup_opportunity(item: dict, now: datetime | None = None) -> bool:
         return False                     # 只覆盖"签到阶段且未报名"
     if is_already_in_status(s):
         return False                     # 双保险：已报名的账号绝不重复提交
-    pn, mx = item.get("player_num"), item.get("max_player_number")
-    if not (isinstance(pn, int) and isinstance(mx, int)) or pn >= mx:
-        return False                     # 必须仍有余位
-    now = now or datetime.now()
-    t = now.timestamp()
-    ck = _ts_sec(item.get("checkin_time"))
-    st = _ts_sec(item.get("start_time"))
-    et = _ts_sec(item.get("end_time"))
-    if ck is not None and t < ck:
-        return False                     # 还没开始签到
-    # 上界：优先 end_time（真实赛程结束）；缺字段时退回 start_time（保守）。
-    upper = et if et is not None else st
-    if upper is not None and t >= upper:
+    if item.get("tournament_state") in _CLOSED_TOURNAMENT_STATES:
         return False
+    rule_cfg = item.get("rule_config")
+    if isinstance(rule_cfg, dict) and rule_cfg.get("id") == 3:
+        return False                     # 抽选/大型赛不支持线上补录
+    pn, mx = item.get("player_num"), item.get("max_player_number")
+    if not (_is_valid_int(pn) and _is_valid_int(mx)) or pn >= mx:
+        return False                     # 必须仍有有效余位
     return True
+
+
+def makeup_rejection_reason(item: dict) -> str | None:
+    """当状态为「签到中-未报名」但不可补录时，返回明确的中文原因；否则返回 None。"""
+    s = item.get("zh_user_status") or item.get("status") or ""
+    if (not (s.startswith("签到") and "未报名" in s)
+            or is_makeup_status(s)
+            or is_already_in_status(s)
+            or is_makeup_opportunity(item)):
+        return None
+    tstate = item.get("tournament_state")
+    if tstate in _CLOSED_TOURNAMENT_STATES:
+        return "当前状态为 %r（赛事状态为 %s，不可补录）" % (s, tstate)
+    rule_cfg = item.get("rule_config")
+    if isinstance(rule_cfg, dict) and rule_cfg.get("id") == 3:
+        return "当前状态为 %r（抽选/大型赛不支持线上补录）" % s
+    pn, mx = item.get("player_num"), item.get("max_player_number")
+    if _is_valid_int(pn) and _is_valid_int(mx) and pn >= mx:
+        return "当前状态为 %r（报名人数已满 %d/%d）" % (s, pn, mx)
+    return "当前状态为 %r（缺少有效名额数据，暂不可补录）" % s
 
 
 def is_signable_item(item: dict, now: datetime | None = None) -> bool:
     """这份**赛事数据**当前是否可提交报名/补录。
 
     与仅看状态字符串的 is_signable_status() 的区别：本函数还能识别
-    「签到中-未报名 + 仍在签到窗口 + 有余位」这种补录机会，
-    但它需要 item 里的时间与名额字段（列表项可能缺 player_num，详情项最全）。
+    「签到中-未报名 + 未开赛/未结束 + 非抽选赛 + 有余位」这种补录机会，
+    但它需要 item 里的名额与规则字段（列表项可能缺 player_num，详情项最全）。
     """
     return is_signable_status(item.get("zh_user_status")) or is_makeup_opportunity(item, now)
 

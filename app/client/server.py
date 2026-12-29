@@ -46,7 +46,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 from sveapi import (Account, SveClient, SveError, classify_status,  # noqa: E402
                     classify_class, CLASS_ORDER, CLASS_LABEL, HIDDEN_BY_DEFAULT,
                     is_signable_item, is_makeup_status, is_makeup_opportunity,
-                    is_already_in_status)
+                    is_already_in_status, makeup_rejection_reason)
 from weblogin import (LoginWindow, LoginWindowClosed, SESSION_COOKIE_NAMES,  # noqa: E402
                       EXCHANGEABLE_COOKIE_NAMES,
                       find_browser)
@@ -2356,21 +2356,27 @@ def ts_to_str(ms) -> str:
         return ""
 
 
+_ENRICH_PRIORITY = {"checkin": 0, "open": 1, "full": 2, "bookable": 3, "mine": 4}
+
+
 def enrich_active(client, items, cap: int = 24) -> None:
     """给"活跃"赛事补充准确名额。
 
     列表接口**不返回 player_num**（见 capture/client_recon.md 第二节），
     rule_config.max_player_number 只是规则模板值，不是本场定员。
     所以只能对真正要看的少数赛事再调 detail；已结束的不补，避免无谓请求。
+    按优先级稳定排序后再截取 cap，确保正在签到的赛事不会被未来场次挤掉。
     """
-    # "checkin" 也要补：签到→开赛之间可能存在**补录**机会
-    # （官方 App 显示为「可补录」，服务端状态是「签到中-未报名」）。
-    # 判定需要 detail 里的 player_num 与时间戳，列表项没有，所以必须补。
-    actives = [x for x in items
-               if x.get("group") in ("open", "bookable", "mine", "full", "checkin")]
+    # "checkin" 优先补：签到阶段可能存在**补录**机会（服务端状态为「签到中-未报名」），
+    # 判定需要 detail 里的 player_num / rule_config / tournament_state。
+    actives = [x for x in items if x.get("group") in _ENRICH_PRIORITY]
+    actives.sort(key=lambda x: _ENRICH_PRIORITY[x["group"]])
     for x in actives[:cap]:
         try:
             it = client.detail(x["tournament_id"])
+            if it.get("zh_user_status"):
+                x["status"] = it["zh_user_status"]
+                x["group"] = classify_status(x["status"])
             x["player_num"] = it.get("player_num")
             x["max_player_number"] = it.get("max_player_number")
             # 详情里才有的报名时段字段（每日时段型）
@@ -2387,18 +2393,20 @@ def enrich_active(client, items, cap: int = 24) -> None:
             x["window_kind"] = w.kind
             x["window"] = w.describe()
             # **补录**机会与常规窗口无关：此刻就能补报。若这里仍按 w.is_open()
-            # 下发 False，前端会给出「订阅」按钮，用户点不到「立即报名」——
-            # 那是"不认这个状态"在前端的表现。
+            # 下发 False，前端会给出「订阅」按钮，用户点不到「立即补录」。
             #
             # 窗口字段本身（window/window_kind）保持不变：它如实描述常规报名时段，
             # 只是"是否可操作"要按补录机会放行。
             makeup = is_makeup_status(it.get("zh_user_status")) or is_makeup_opportunity(it)
             x["is_open"] = w.is_open() or makeup
-            if makeup and x.get("group") == "checkin":
+            if makeup:
                 # 状态如实保留（标签仍显示「签到中-未报名」），但**归到可操作组**，
-                # 前端据此渲染「立即报名」。分区与按钮都看 group，不看 status。
-                x["group"] = "open"
+                # 前端据此渲染「立即补录」。分区与按钮都看 group，不看 status。
+                if x.get("group") == "checkin":
+                    x["group"] = "open"
                 x["makeup"] = True
+            else:
+                x["makeup"] = False
             nxt = w.opens_at()
             x["opens_at"] = nxt.strftime("%Y-%m-%d %H:%M") if nxt else ""
             x["contact"] = it.get("contact") or ""
@@ -2455,8 +2463,10 @@ def api_enroll():
             return jsonify({"account_id": acc.account_id, "ok": True, "already": True, "status": own,
                             "message": "该账号已是「%s」状态" % own})
         if not is_signable_item(it):
+            why = makeup_rejection_reason(it)
+            err = ("%s，未提交" % why) if why else ("当前状态为 %r，并非可提交报名/补录的状态，未提交" % own)
             return jsonify({"account_id": acc.account_id, "ok": False, "status": own,
-                            "error": "当前状态为 %r，并非可提交报名/补录的状态，未提交" % own})
+                            "error": err})
 
         # 窗口前置校验。
         #
@@ -2617,8 +2627,9 @@ def api_batch_enroll():
                                     "result": "skip", "reason": "已在该赛事中（%s）" % own})
                     continue
                 if not is_signable_item(it):
+                    reason = makeup_rejection_reason(it) or ("当前状态为 %r" % own)
                     results.append({"account_id": aname, "account": account_label(aname), "tournament_id": tid, "name": nm,
-                                    "result": "fail", "reason": "当前状态为 %r" % own})
+                                    "result": "fail", "reason": reason})
                     continue
                 w = window_from_detail(it)
                 # 补录机会与常规窗口无关（赛事处于签到→开赛之间、仍有余位，
@@ -2637,21 +2648,27 @@ def api_batch_enroll():
                     results.append({"account_id": aname, "account": account_label(aname), "tournament_id": tid, "name": nm,
                                     "result": "fail", "reason": str(e)})
                     continue
-                # 提交后复核：不谎报成功
-                ok2, why = False, ""
+                # 提交后复核：不谎报成功；对短暂传播延迟做 1 次短重试。
+                ok2, why, after_status = False, "", None
                 try:
                     it2 = c.detail(tid)
+                    after_status = it2.get("zh_user_status")
                     # 补录成功后状态常为「签到中」而非「已报名」，两者都算通过。
-                    ok2 = is_already_in_status(it2.get("zh_user_status"))
+                    ok2 = is_already_in_status(after_status)
                     if not ok2:
-                        why = "提交后复核状态为 %r" % it2.get("zh_user_status")
+                        time.sleep(0.5)
+                        it2 = c.detail(tid)
+                        after_status = it2.get("zh_user_status")
+                        ok2 = is_already_in_status(after_status)
+                    if not ok2:
+                        why = "提交后复核状态为 %r" % after_status
                 except SveError as e:
                     why = "提交后复核失败：%s" % e
                 results.append({"account_id": aname, "account": account_label(aname), "tournament_id": tid, "name": nm,
                                 "result": "ok" if ok2 else "fail",
                                 "reason": "" if ok2 else why})
                 if ok2:
-                    add_record(aname, acc.uid, tid, nm, source="批量报名", status=it2.get("zh_user_status"))
+                    add_record(aname, acc.uid, tid, nm, source="批量报名", status=after_status)
                 log("批量报名：%s → %s（%s）" % (aname, nm, "成功" if ok2 else "复核未通过"))
 
     return _batch_response("批量报名", results)
@@ -3344,13 +3361,19 @@ def api_detail():
     except SveError as e:
         return jsonify({"ok": False, "error": str(e)})
     w = window_from_detail(it)
+    st = it.get("zh_user_status") or ""
+    grp = classify_status(st)
+    makeup = is_makeup_status(st) or is_makeup_opportunity(it)
+    if makeup and grp == "checkin":
+        grp = "open"
     return jsonify({"ok": True, "item": {
         "tournament_id": tid, "name": it.get("name"),
         "player_num": it.get("player_num"), "max": it.get("max_player_number"),
-        "status": it.get("zh_user_status"), "group": classify_status(it.get("zh_user_status") or ""),
+        "status": st, "group": grp,
         "window": w.describe(), "window_kind": w.kind,
         "opens_at": (w.opens_at().strftime("%Y-%m-%d %H:%M:%S") if w.opens_at() else None),
-        "is_open": w.is_open(),
+        "is_open": w.is_open() or makeup,
+        "makeup": makeup,
         "contact": it.get("contact"),
     }})
 
