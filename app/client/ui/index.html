@@ -712,7 +712,7 @@ function groupOf(status) {
   // 实测（赛事 34043、9 个账号、同一时刻）：显示「签到中」的 5 个**全部在参与记录里**，
   // 显示「签到中-未报名」的 4 个**全部不在**。所以它是"已在赛事中"，不是"可处理"。
   // ⚠️ 顺序关键：必须在下面的 startsWith("签到") **之前**。
-  if (status.startsWith("签到") && !status.includes("未报名")) return "mine";
+  if (status.startsWith("签到") && !status.includes("未报名") && !status.includes("未中签")) return "mine";
   if (status === "已报名" || status === "已预约") return "mine";
   if (status === "已报满") return "full";
   if (status.startsWith("签到")) return "checkin";
@@ -1065,6 +1065,8 @@ function cardOpen(t) {
       t.opens_at ? `（下次开放 ${esc(t.opens_at)}）` : ""}</div>`;
   } else if (t.group === "bookable") {
     signupLine = `<div class="hi">报名开始：${esc(t.signup_time || "—")}${t.signup_start_time ? `（每日 ${esc(t.signup_start_time)}~${esc(t.signup_end_time)}）` : ""}</div>`;
+  } else if (t.group === "open" && t.makeup) {
+    signupLine = `<div class="hi">签到中可补录${t.checkin_time ? `（签到开始 ${esc(t.checkin_time)}）` : ""}</div>`;
   } else if (t.group === "open") {
     signupLine = `<div class="muted">报名进行中${t.signup_time ? `（自 ${esc(t.signup_time)}）` : ""}</div>`;
   } else {
@@ -1293,7 +1295,8 @@ function actionHtml(t) {
     return `<button class="small act primary"${id} onclick="subscribe('${tid}')">订阅</button>`;
   }
   if (t.group === "open") {
-    return `<button class="small act primary"${id} onclick="enroll('${tid}')">立即报名</button>`;
+    const label = t.makeup ? "立即补录" : "立即报名";
+    return `<button class="small act primary"${id} onclick="enroll('${tid}')">${label}</button>`;
   }
   if (t.group === "mine" && !forceNotEnrolled) {
     // 已报名/已预约：可取消，且必须二次确认（不可逆操作）
