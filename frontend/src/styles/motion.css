@@ -1,0 +1,271 @@
+/* FlClash fluid compositor-only motion & native top-layer dialog transitions. */
+
+.pressable {
+  transition:
+    background-color 160ms ease-out,
+    color 160ms ease-out,
+    box-shadow 180ms ease-out,
+    border-color 160ms ease-out,
+    scale 150ms ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pressable:active:not(:disabled) {
+    scale: 0.97;
+  }
+}
+
+/* Native <dialog> modal scroll containment (no body overflow mutation). */
+dialog.fl-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.fl-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(0, 0, 0, 0);
+  transition-property: background-color, display, overlay;
+  transition-duration: 240ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.fl-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 260ms;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+
+dialog.fl-dialog:not([open]) {
+  display: none;
+}
+
+dialog.fl-dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.fl-dialog[open]:where(:not([data-closing])) {
+    opacity: 0;
+  }
+}
+
+dialog.fl-dialog[open]:where(:not([data-closing]))::backdrop {
+  background-color: rgba(10, 12, 18, 0.46);
+  backdrop-filter: blur(4px);
+}
+
+@starting-style {
+  dialog.fl-dialog[open]:where(:not([data-closing]))::backdrop {
+    background-color: rgba(0, 0, 0, 0);
+  }
+}
+
+/* Centered modal dialog */
+dialog.fl-modal {
+  margin: auto;
+  width: min(520px, calc(100vw - 28px));
+  max-height: min(84dvh, 720px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.fl-modal {
+    transform: translateY(10px) scale(0.95);
+    transition-timing-function: ease-out;
+    transition-timing-function: linear(0, 0.45 15%, 1.06 38%, 0.98 62%, 1.01 80%, 1);
+  }
+  dialog.fl-modal[open]:where(:not([data-closing])) {
+    transform: translateY(0) scale(1);
+  }
+  @starting-style {
+    dialog.fl-modal[open]:where(:not([data-closing])) {
+      transform: translateY(12px) scale(0.94);
+    }
+  }
+}
+
+/* Mobile bottom sheet dialog */
+dialog.fl-sheet {
+  margin: auto 0 0 0;
+  width: 100%;
+  max-width: 100vw;
+  max-height: 88dvh;
+}
+
+@media (min-width: 640px) {
+  dialog.fl-sheet {
+    margin: auto;
+    width: min(520px, calc(100vw - 32px));
+    max-height: 82dvh;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.fl-sheet {
+    transform: translateY(100%);
+    transition-duration: 300ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  dialog.fl-sheet[open]:where(:not([data-closing])) {
+    transform: translateY(var(--sheet-drag-y, 0px));
+  }
+  @starting-style {
+    dialog.fl-sheet[open]:where(:not([data-closing])) {
+      transform: translateY(100%);
+    }
+  }
+  dialog.fl-sheet.is-dragging {
+    transition: none;
+  }
+  @media (min-width: 640px) {
+    dialog.fl-sheet {
+      transform: translateY(16px) scale(0.96);
+    }
+    dialog.fl-sheet[open]:where(:not([data-closing])) {
+      transform: translateY(var(--sheet-drag-y, 0px)) scale(1);
+    }
+    @starting-style {
+      dialog.fl-sheet[open]:where(:not([data-closing])) {
+        transform: translateY(16px) scale(0.96);
+      }
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.fl-dialog,
+  dialog.fl-dialog::backdrop {
+    transition-duration: 100ms;
+  }
+}
+
+/* Vue page & list transitions */
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity 180ms ease-out;
+}
+.page-fade-enter-from,
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .page-fade-enter-active,
+  .page-fade-leave-active {
+    transition: opacity 200ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .page-fade-enter-from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  .page-fade-leave-to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  .card-list-move,
+  .card-list-enter-active,
+  .card-list-leave-active {
+    transition: opacity 220ms ease-out, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .card-list-enter-from,
+  .card-list-leave-to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  .card-list-leave-active {
+    position: relative;
+  }
+
+  .float-bar-enter-active,
+  .float-bar-leave-active {
+    transition: opacity 220ms ease-out, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .float-bar-enter-from,
+  .float-bar-leave-to {
+    opacity: 0;
+    transform: translate(-50%, 24px) scale(0.95);
+  }
+
+  .collapse-enter-active,
+  .collapse-leave-active {
+    transition: opacity 200ms ease-out, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform-origin: top;
+  }
+  .collapse-enter-from,
+  .collapse-leave-to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* Shimmer skeleton */
+.shimmer {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface-inset);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(255, 255, 255, 0.16) 50%,
+      transparent 100%
+    );
+    animation: fl-shimmer 1.35s ease-in-out infinite;
+  }
+}
+
+@keyframes fl-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Indeterminate thin refresh progress bar */
+.fl-progress-line {
+  position: relative;
+  height: 3px;
+  border-radius: var(--radius-full);
+  background: var(--surface-inset);
+  overflow: hidden;
+}
+
+.fl-progress-line::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: fl-indeterminate 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fl-progress-line::before {
+    width: 100%;
+    opacity: 0.65;
+    animation: none;
+  }
+}
+
+@keyframes fl-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}

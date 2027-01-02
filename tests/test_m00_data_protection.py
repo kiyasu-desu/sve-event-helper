@@ -131,11 +131,13 @@ class AccountProtectionTests(unittest.TestCase):
 
     def test_settings_and_existing_pages_share_packaged_shell_without_writes(self):
         before = self.snapshot()
+        shell = (ROOT / "app/client/ui/index.html").read_bytes()
         for route in ("/", "/subs", "/settings"):
             with self.client.get(route) as response:
                 self.assertEqual(200, response.status_code)
-                self.assertIn(b'id="settingsPage"', response.data)
-                self.assertIn(b'href="./settings"', response.data)
+                self.assertEqual(shell, response.data)
+                self.assertIn(b'name="sve-repository"', response.data)
+                self.assertTrue(b'id="settingsPage"' in response.data or b'id="app"' in response.data)
         self.assertEqual(before, self.snapshot())
         self.restore.assert_not_called()
 
@@ -1354,7 +1356,7 @@ class AccountProtectionTests(unittest.TestCase):
         with srv.app.test_client() as client:
             with client.get("/") as home, client.get("/subs") as subscriptions:
                 self.assertEqual(subscriptions.status_code, 200)
-                self.assertIn(b'id="subsPage"', home.data)
+                self.assertTrue(b'id="subsPage"' in home.data or b'id="app"' in home.data)
                 self.assertEqual(subscriptions.data, home.data)
             with client.get("/subs.html") as legacy:
                 self.assertEqual(legacy.status_code, 200)

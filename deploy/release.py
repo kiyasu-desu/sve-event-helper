@@ -288,7 +288,7 @@ with tempfile.TemporaryDirectory(prefix='sve-preflight-') as directory:
   # without this panel retain their original route contract.
   with open(os.path.join(os.path.dirname(sys.argv[1]),'ui','index.html'),'rb') as source:
    shell=source.read()
-  if b'id="settingsPage"' in shell:
+  if b'id="settingsPage"' in shell or b'id="app"' in shell:
    with module.app.test_client() as client:
     for route in ('/','/subs','/settings'):
      with client.get(route) as response:
