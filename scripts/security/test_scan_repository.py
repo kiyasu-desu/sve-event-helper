@@ -38,6 +38,10 @@ class RulesTest(unittest.TestCase):
 
     def test_official_endpoints_and_documented_synthetic_data(self):
         for text in ['https://api-sve.nie.netease.com/sve/api/v1',
+                     'https://registry.npmjs.org/vue/-/vue-3.5.13.tgz',
+                     'https://opencollective.com/vitest',
+                     'https://tidelift.com/funding/github/npm/postcss',
+                     'https://vuejs.org/error-reference/',
                      'https://sve.example.com', 'person@example.com',
                      '127.0.0.1', '192.0.2.10', '10.0.2.2',
                      '{"uid": 10001, "nickname": "测试账号"}',

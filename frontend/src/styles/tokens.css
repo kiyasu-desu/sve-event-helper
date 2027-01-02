@@ -1,0 +1,288 @@
+/* FlClash / prism_ui inspired design tokens.
+ * 4-level surface hierarchy (page -> card -> block -> inset), generous continuous radii,
+ * multi-layer soft shadows, light/dark schemes with :has(meta[name="color-scheme"]) sync,
+ * and 5 accent presets. Uses color-mix(in oklab, ...) exclusively (never oklch with neutrals).
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Typography */
+  --font-sans: "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI",
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", "JetBrains Mono", Consolas, monospace;
+
+  /* Radii (FlClash / DashboardCorner scale) */
+  --radius-card: 28px;
+  --radius-card-mobile: 24px;
+  --radius-block: 18px;
+  --radius-pill: 14px;
+  --radius-control: 12px;
+  --radius-full: 9999px;
+
+  /* Spacing & chrome metrics */
+  --header-h: 56px;
+  --dock-h: 64px;
+  --dock-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  --sidebar-w: 228px;
+  --sidebar-w-collapsed: 72px;
+
+  /* Default accent: FlClash / iOS blue (calibrated >= 4.5:1 with white text) */
+  --accent: #0066db;
+  --accent-fg: #ffffff;
+
+  /* Semantic defaults (light base) */
+  --surface-page: #f2f3f7;
+  --surface-card: #ffffff;
+  --surface-block: #f4f5f9;
+  --surface-inset: #e9ecf3;
+  --surface-glass: rgba(255, 255, 255, 0.78);
+  --surface-glass-strong: rgba(255, 255, 255, 0.94);
+
+  --fg: #141821;
+  --fg-muted: #555e70;
+  --fg-dim: #60697a;
+  --line: rgba(20, 24, 33, 0.08);
+  --line-strong: rgba(20, 24, 33, 0.16);
+
+  /* Semantic status */
+  --ok: #15803d;
+  --ok-fill: rgba(22, 163, 74, 0.14);
+  --ok-solid: #16a34a;
+  --ok-fg: #ffffff;
+
+  --warn: #b45309;
+  --warn-fill: rgba(245, 158, 11, 0.16);
+  --warn-solid: #d97706;
+  --warn-fg: #ffffff;
+
+  --err: #b91c1c;
+  --err-fill: rgba(239, 68, 68, 0.14);
+  --err-solid: #dc2626;
+  --err-fg: #ffffff;
+
+  --mine: #6d28d9;
+  --mine-fill: rgba(139, 92, 246, 0.15);
+  --mine-solid: #7c3aed;
+  --mine-fg: #ffffff;
+
+  --info: #0369a1;
+  --info-fill: rgba(14, 165, 233, 0.14);
+
+  /* FlClash DashboardShadows (light) */
+  --shadow-e1: 0 0.5px 1px rgba(0, 0, 0, 0.05), 0 2px 6px rgba(0, 0, 0, 0.04),
+    0 10px 26px -6px rgba(15, 23, 42, 0.09);
+  --shadow-e2: 0 1px 3px rgba(0, 0, 0, 0.06), 0 10px 24px rgba(15, 23, 42, 0.08),
+    0 24px 48px -12px rgba(15, 23, 42, 0.18);
+  --shadow-mark: 0 1px 2px rgba(0, 0, 0, 0.08), 0 4px 10px rgba(0, 0, 0, 0.1);
+
+  /* Derived accent tokens via oklab (safe in Chromium) */
+  --accent-soft: color-mix(in oklab, var(--accent) 14%, transparent);
+  --accent-softer: color-mix(in oklab, var(--accent) 8%, transparent);
+  --accent-ring: color-mix(in oklab, var(--accent) 42%, transparent);
+  --accent-surface: color-mix(in oklab, var(--accent) 12%, var(--surface-card));
+  --accent-text: #0055ba;
+}
+
+/* Honor manual <meta name="color-scheme"> override */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+/* Accent presets (calibrated for >= 4.5:1 WCAG AA button & text contrast in light mode) */
+:root[data-accent="blue"] {
+  --accent: #0066db;
+  --accent-fg: #ffffff;
+  --accent-text: #0055ba;
+}
+
+:root[data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-fg: #1b1102;
+  --accent-text: #92400e;
+}
+
+:root[data-accent="emerald"] {
+  --accent: #047857;
+  --accent-fg: #ffffff;
+  --accent-text: #065f46;
+}
+
+:root[data-accent="violet"] {
+  --accent: #6d28d9;
+  --accent-fg: #ffffff;
+  --accent-text: #5b21b6;
+}
+
+:root[data-accent="rose"] {
+  --accent: #be123c;
+  --accent-fg: #ffffff;
+  --accent-text: #9f1239;
+}
+
+/* Dark theme tokens: active when meta="dark" OR (OS dark AND meta!="light") */
+@media (prefers-color-scheme: dark) {
+  :root:not(:has(> head > meta[name="color-scheme"][content="light"])) {
+    --surface-page: #121318;
+    --surface-card: #1b1d24;
+    --surface-block: #232630;
+    --surface-inset: #2c303c;
+    --surface-glass: rgba(27, 29, 36, 0.78);
+    --surface-glass-strong: rgba(27, 29, 36, 0.94);
+
+    --fg: #eef0f5;
+    --fg-muted: #a6aec0;
+    --fg-dim: #949eb2;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.16);
+
+    --ok: #4ade80;
+    --ok-fill: rgba(74, 222, 128, 0.16);
+    --ok-solid: #22c55e;
+    --ok-fg: #041d0e;
+
+    --warn: #fbbf24;
+    --warn-fill: rgba(251, 191, 36, 0.16);
+    --warn-solid: #f59e0b;
+    --warn-fg: #1d1102;
+
+    --err: #f87171;
+    --err-fill: rgba(248, 113, 113, 0.16);
+    --err-solid: #ef4444;
+    --err-fg: #210707;
+
+    --mine: #c4b5fd;
+    --mine-fill: rgba(167, 139, 250, 0.18);
+    --mine-solid: #a78bfa;
+    --mine-fg: #160933;
+
+    --info: #7dd3fc;
+    --info-fill: rgba(56, 189, 248, 0.16);
+
+    --shadow-e1: 0 1px 2px rgba(0, 0, 0, 0.48), 0 10px 26px -6px rgba(0, 0, 0, 0.52);
+    --shadow-e2: 0 2px 6px rgba(0, 0, 0, 0.5), 0 24px 52px -12px rgba(0, 0, 0, 0.7);
+    --shadow-mark: 0 1px 2px rgba(0, 0, 0, 0.25), 0 4px 10px rgba(0, 0, 0, 0.36);
+
+    --accent-soft: color-mix(in oklab, var(--accent) 22%, transparent);
+    --accent-softer: color-mix(in oklab, var(--accent) 12%, transparent);
+    --accent-ring: color-mix(in oklab, var(--accent) 52%, transparent);
+    --accent-surface: color-mix(in oklab, var(--accent) 18%, var(--surface-card));
+    --accent-text: color-mix(in oklab, var(--accent) 72%, #ffffff);
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  --surface-page: #121318;
+  --surface-card: #1b1d24;
+  --surface-block: #232630;
+  --surface-inset: #2c303c;
+  --surface-glass: rgba(27, 29, 36, 0.78);
+  --surface-glass-strong: rgba(27, 29, 36, 0.94);
+
+  --fg: #eef0f5;
+  --fg-muted: #a6aec0;
+  --fg-dim: #949eb2;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.16);
+
+  --ok: #4ade80;
+  --ok-fill: rgba(74, 222, 128, 0.16);
+  --ok-solid: #22c55e;
+  --ok-fg: #041d0e;
+
+  --warn: #fbbf24;
+  --warn-fill: rgba(251, 191, 36, 0.16);
+  --warn-solid: #f59e0b;
+  --warn-fg: #1d1102;
+
+  --err: #f87171;
+  --err-fill: rgba(248, 113, 113, 0.16);
+  --err-solid: #ef4444;
+  --err-fg: #210707;
+
+  --mine: #c4b5fd;
+  --mine-fill: rgba(167, 139, 250, 0.18);
+  --mine-solid: #a78bfa;
+  --mine-fg: #160933;
+
+  --info: #7dd3fc;
+  --info-fill: rgba(56, 189, 248, 0.16);
+
+  --shadow-e1: 0 1px 2px rgba(0, 0, 0, 0.48), 0 10px 26px -6px rgba(0, 0, 0, 0.52);
+  --shadow-e2: 0 2px 6px rgba(0, 0, 0, 0.5), 0 24px 52px -12px rgba(0, 0, 0, 0.7);
+  --shadow-mark: 0 1px 2px rgba(0, 0, 0, 0.25), 0 4px 10px rgba(0, 0, 0, 0.36);
+
+  --accent-soft: color-mix(in oklab, var(--accent) 22%, transparent);
+  --accent-softer: color-mix(in oklab, var(--accent) 12%, transparent);
+  --accent-ring: color-mix(in oklab, var(--accent) 52%, transparent);
+  --accent-surface: color-mix(in oklab, var(--accent) 18%, var(--surface-card));
+  --accent-text: color-mix(in oklab, var(--accent) 72%, #ffffff);
+}
+
+@media (forced-colors: active) {
+  :root {
+    --surface-page: Canvas;
+    --surface-card: Canvas;
+    --surface-block: Canvas;
+    --surface-inset: ButtonFace;
+    --surface-glass: Canvas;
+    --surface-glass-strong: Canvas;
+    --fg: CanvasText;
+    --fg-muted: CanvasText;
+    --fg-dim: GrayText;
+    --line: CanvasText;
+    --line-strong: CanvasText;
+    --accent: Highlight;
+    --accent-fg: HighlightText;
+    --accent-text: LinkText;
+    --shadow-e1: none;
+    --shadow-e2: none;
+    --shadow-mark: none;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  background: var(--surface-page);
+  color: var(--fg);
+  font: 14px/1.55 var(--font-sans);
+  min-height: 100vh;
+  min-height: 100dvh;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import sys
@@ -137,6 +138,10 @@ USER_STORE = None
 _USER_STORE_DIR = None
 CF_VERIFIER = None
 _CF_VERIFIER_CONFIG = None
+class RemoteBusy(AccountConflict):
+    """Raised when REMOTE_LOCK is already held by another remote operation."""
+
+
 REMOTE_LOCK = threading.Lock()  # Lock order: REMOTE_LOCK, then LOCK; never the reverse.
 
 
@@ -215,7 +220,7 @@ def remote_operation(func):
     @wraps(func)
     def guarded(*args, **kwargs):
         if not REMOTE_LOCK.acquire(blocking=False):
-            raise AccountConflict("远端连接正在使用或切换，请稍后重试")
+            raise RemoteBusy("远端连接正在使用或切换，请稍后重试")
         try:
             return func(*args, **kwargs)
         finally:
@@ -1705,6 +1710,11 @@ def auth_error_handler(error: AuthError):
     return jsonify({"ok": False, "code": error.code, "error": error.message}), error.status_code
 
 
+@app.errorhandler(RemoteBusy)
+def remote_busy_error(error):
+    return jsonify({"ok": False, "code": "remote_busy", "error": str(error)})
+
+
 @app.errorhandler(AccountConflict)
 def identity_error(error):
     return jsonify({"ok": False, "code": "identity_conflict", "error": str(error)})
@@ -2359,61 +2369,104 @@ def ts_to_str(ms) -> str:
 _ENRICH_PRIORITY = {"checkin": 0, "open": 1, "full": 2, "bookable": 3, "mine": 4}
 
 
-def enrich_active(client, items, cap: int = 24) -> None:
+def _apply_detail_to_item(x: dict, it: dict) -> None:
+    """将详情响应合并到列表项（保持窗口与补录字段一致）。"""
+    if it.get("zh_user_status"):
+        x["status"] = it["zh_user_status"]
+        x["group"] = classify_status(x["status"])
+    x["player_num"] = it.get("player_num")
+    x["max_player_number"] = it.get("max_player_number")
+    # 详情里才有的报名时段字段（每日时段型）
+    x["signup_start_time"] = it.get("signup_start_time") or ""
+    x["signup_end_time"] = it.get("signup_end_time") or ""
+    # **窗口是否已开放** —— 必须下发给前端，否则它无从判断。
+    w = window_from_detail(it)
+    x["window_kind"] = w.kind
+    x["window"] = w.describe()
+    # **补录**机会与常规窗口无关：此刻就能补报。若这里仍按 w.is_open()
+    # 下发 False，前端会给出「订阅」按钮，用户点不到「立即补录」。
+    makeup = is_makeup_status(it.get("zh_user_status")) or is_makeup_opportunity(it)
+    x["is_open"] = w.is_open() or makeup
+    if makeup:
+        # 状态如实保留（标签仍显示「签到中-未报名」），但**归到可操作组**，
+        # 前端据此渲染「立即补录」。分区与按钮都看 group，不看 status。
+        if x.get("group") == "checkin":
+            x["group"] = "open"
+        x["makeup"] = True
+    else:
+        x["makeup"] = False
+    nxt = w.opens_at()
+    x["opens_at"] = nxt.strftime("%Y-%m-%d %H:%M") if nxt else ""
+    x["contact"] = it.get("contact") or ""
+    x["location_detail"] = it.get("location_detail") or x.get("location_detail")
+
+
+def enrich_active(client, items, cap: int = 24, max_workers: int = 4) -> None:
     """给"活跃"赛事补充准确名额。
 
     列表接口**不返回 player_num**（见 capture/client_recon.md 第二节），
     rule_config.max_player_number 只是规则模板值，不是本场定员。
     所以只能对真正要看的少数赛事再调 detail；已结束的不补，避免无谓请求。
     按优先级稳定排序后再截取 cap，确保正在签到的赛事不会被未来场次挤掉。
+
+    对真实 SveClient 实例使用只读凭据快照（独立 credential_lock）做有界并发，
+    不放宽写操作/会话校验锁；回写前复核原账号未被退役且版本未变更。
+    对非 SveClient 测试替身保持顺序调用 client.detail()。
     """
-    # "checkin" 优先补：签到阶段可能存在**补录**机会（服务端状态为「签到中-未报名」），
-    # 判定需要 detail 里的 player_num / rule_config / tournament_state。
     actives = [x for x in items if x.get("group") in _ENRICH_PRIORITY]
     actives.sort(key=lambda x: _ENRICH_PRIORITY[x["group"]])
-    for x in actives[:cap]:
+    target = actives[:cap]
+    if not target:
+        return
+
+    if isinstance(client, SveClient) and client.account is not None and max_workers > 1 and len(target) > 1:
+        acc = client.account
+        with acc.credential_lock:
+            if acc.__dict__.get("_retired"):
+                return
+            initial_version = acc.version
+            try:
+                client.verify_identity()
+            except Exception:
+                return
+            acc_dict = acc.to_dict()
+            verified_id = acc.__dict__.get("_verified_identity")
+            verified_uid = acc.__dict__.get("_verified_official_uid")
+
+        def fetch_one(item: dict) -> tuple[dict, dict | None]:
+            time.sleep(0.02)
+            try:
+                snap = Account.from_dict(acc_dict)
+                snap._verified_identity = verified_id
+                snap._verified_official_uid = verified_uid
+                return item, SveClient(snap, base=client.base).detail(item["tournament_id"])
+            except Exception:
+                return item, None
+
+        results: list[tuple[dict, dict | None]] = []
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(target))) as pool:
+            for pair in pool.map(fetch_one, target):
+                results.append(pair)
+
+        with acc.credential_lock:
+            if acc.__dict__.get("_retired") or acc.version != initial_version:
+                return
+            for item, detail in results:
+                if isinstance(detail, dict):
+                    try:
+                        _apply_detail_to_item(item, detail)
+                    except Exception:
+                        pass
+        return
+
+    for x in target:
         try:
             it = client.detail(x["tournament_id"])
-            if it.get("zh_user_status"):
-                x["status"] = it["zh_user_status"]
-                x["group"] = classify_status(x["status"])
-            x["player_num"] = it.get("player_num")
-            x["max_player_number"] = it.get("max_player_number")
-            # 详情里才有的报名时段字段（每日时段型）
-            x["signup_start_time"] = it.get("signup_start_time") or ""
-            x["signup_end_time"] = it.get("signup_end_time") or ""
-            # **窗口是否已开放** —— 必须下发给前端，否则它无从判断。
-            #
-            # 服务端的 zh_user_status 表达的是"你与这场赛事的关系"，与窗口是否
-            # 到点无关：每日时段型（如每日 16:00~23:59）在窗口外同样返回
-            # 「可报名」，此时提交必然失败（上游报"非报名时间"）。
-            # 而列表接口本身**不返回** signup_start_time / signup_end_time，
-            # 所以只能借这次本就要做的 detail 把窗口一并算出来。
-            w = window_from_detail(it)
-            x["window_kind"] = w.kind
-            x["window"] = w.describe()
-            # **补录**机会与常规窗口无关：此刻就能补报。若这里仍按 w.is_open()
-            # 下发 False，前端会给出「订阅」按钮，用户点不到「立即补录」。
-            #
-            # 窗口字段本身（window/window_kind）保持不变：它如实描述常规报名时段，
-            # 只是"是否可操作"要按补录机会放行。
-            makeup = is_makeup_status(it.get("zh_user_status")) or is_makeup_opportunity(it)
-            x["is_open"] = w.is_open() or makeup
-            if makeup:
-                # 状态如实保留（标签仍显示「签到中-未报名」），但**归到可操作组**，
-                # 前端据此渲染「立即补录」。分区与按钮都看 group，不看 status。
-                if x.get("group") == "checkin":
-                    x["group"] = "open"
-                x["makeup"] = True
-            else:
-                x["makeup"] = False
-            nxt = w.opens_at()
-            x["opens_at"] = nxt.strftime("%Y-%m-%d %H:%M") if nxt else ""
-            x["contact"] = it.get("contact") or ""
-            x["location_detail"] = it.get("location_detail") or x.get("location_detail")
+            _apply_detail_to_item(x, it)
         except Exception:
             pass
-        time.sleep(0.08)     # 轻微节流，避免密集请求
+        if isinstance(client, SveClient):
+            time.sleep(0.02)
 
 
 @app.post("/api/enroll")
@@ -3474,6 +3527,8 @@ def api_subscribe():
         acct = request_account(body)
         try:
             r = forward_subscription(tid, acct)
+        except RemoteBusy:
+            raise
         except AccountConflict as e:
             return jsonify({"ok": False, "code": "subscription_conflict", "error": str(e)})
         log("订阅转发到服务器：%s → %s（账号 %s）"
@@ -3581,6 +3636,8 @@ def api_unsubscribe():
         # The server has its own active account; never fall back to it.
         try:
             r = forward_subscription(tid, account, cancel=True)
+        except RemoteBusy:
+            raise
         except AccountConflict as e:
             return jsonify({"ok": False, "code": "subscription_conflict", "error": str(e)})
         log("取消订阅转发到服务器：%s" % tid)

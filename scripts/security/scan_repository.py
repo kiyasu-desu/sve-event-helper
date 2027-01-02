@@ -19,7 +19,8 @@ PUBLIC_HOSTS = {
     "nie.netease.com", "www.163.com", "www.pushplus.plus", "pushplus.plus",
     "smtp.qq.com", "schemas.android.com", "www.w3.org", "github.com",
     "tailscale.com", "login.tailscale.com", "mirrors.huaweicloud.com",
-    "bootstrap.pypa.io",
+    "bootstrap.pypa.io", "registry.npmjs.org", "opencollective.com", "tidelift.com",
+    "vuejs.org",
 }
 SYNTHETIC = {"10001", "10002", "123456", "999", "1", "0", "100000"}
 RULES = {
